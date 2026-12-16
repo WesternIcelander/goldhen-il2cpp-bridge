@@ -2,7 +2,9 @@
 // memory, then check every RIP-relative operand / rel32 branch in the trampoline still
 // resolves to the same absolute address, and that calling through works.
 #define _GNU_SOURCE
+#include <pthread.h>
 #include <stdio.h>
+#include <unistd.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -15,6 +17,7 @@ int32_t sceKernelMmap(void *a, size_t l, int32_t p, int32_t f, int32_t fd, off_t
     if (r == MAP_FAILED) return -1; *res = r; return 0; }
 int32_t sceKernelMprotect(const void *a, size_t l, int p) { return mprotect((void *)a, l, PROT_READ | PROT_WRITE | PROT_EXEC); }
 int32_t sceKernelMunmap(void *a, size_t l) { return munmap(a, l); }
+int32_t sceKernelUsleep(uint32_t us) { return usleep(us); }
 
 static int64_t operand_target(const uint8_t *ip, int *kind) {
     hde64s hs; unsigned len = hde64_disasm(ip, &hs); *kind = 0;
@@ -73,6 +76,54 @@ static int read_prx(const char *path, long addr, uint8_t *out, size_t n) {
     fseek(f, addr + 0x4000, SEEK_SET); size_t r = fread(out, 1, n, f); fclose(f); return r == n ? 0 : -1;
 }
 
+
+// Two plugins hooking the same function: chaining (second hook over the first) and racing
+// (both at once from different threads). The function returns 7; hook A adds 10, hook B adds 100.
+typedef int (*int_fn)(void);
+static int_fn orig_a, orig_b;
+static int hook_a(void) { return orig_a() + 10; }
+static int hook_b(void) { return orig_b() + 100; }
+
+static uint8_t *make_fn(void) {
+    static uint8_t *code;
+    if (!code) code = mmap((void *)0x80700000, 0x8000, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    memset(code, 0xCC, 0x1000);
+    uint8_t *fn = code + 0x100;
+    memset(fn, 0x90, 16);                                   // 16 x nop
+    static const uint8_t tail[] = {0xB8, 0x07, 0, 0, 0, 0xC3}; // mov eax, 7; ret
+    memcpy(fn + 16, tail, sizeof tail);
+    return fn;
+}
+
+static int check_chain(void) {
+    uint8_t *fn = make_fn();
+    if (!hook_install("chain A", (uintptr_t)fn, (void *)hook_a, (void **)&orig_a)) { printf("FAIL chain: A\n"); return 1; }
+    if (!hook_install("chain B", (uintptr_t)fn, (void *)hook_b, (void **)&orig_b)) { printf("FAIL chain: B\n"); return 1; }
+    int r = ((int_fn)fn)();
+    printf("%s chain: result %d (want 117)\n", r == 117 ? "PASS" : "FAIL", r);
+    return r != 117;
+}
+
+static uint8_t *race_fn;
+static volatile int race_go;
+static void *race_a(void *p) { while (!race_go) {} return (void *)(intptr_t)hook_install("race A", (uintptr_t)race_fn, (void *)hook_a, (void **)&orig_a); }
+static void *race_b(void *p) { while (!race_go) {} return (void *)(intptr_t)hook_install("race B", (uintptr_t)race_fn, (void *)hook_b, (void **)&orig_b); }
+
+static int check_race(int rounds) {
+    int fails = 0;
+    for (int i = 0; i < rounds; i++) {
+        race_fn = make_fn(); race_go = 0;
+        pthread_t ta, tb; void *ra, *rb;
+        pthread_create(&ta, NULL, race_a, NULL); pthread_create(&tb, NULL, race_b, NULL);
+        race_go = 1;
+        pthread_join(ta, &ra); pthread_join(tb, &rb);
+        int r = ((int_fn)race_fn)();
+        if (!ra || !rb || r != 117) { printf("FAIL race round %d: installs %d/%d, result %d\n", i, (int)(intptr_t)ra, (int)(intptr_t)rb, r); fails++; }
+    }
+    printf("%s race: %d rounds\n", fails ? "FAIL" : "PASS", rounds);
+    return fails != 0;
+}
+
 int main(int argc, char **argv) {
     const char *prx = argv[1]; int fails = 0; uint8_t b[48];
     struct { const char *name; long addr; } t[] = {
@@ -80,5 +131,7 @@ int main(int argc, char **argv) {
         {"PSVRHelper.GetThumbstickValue", 0x1982420}, {"Input.GetKey", 0x2EC91C0}, {"Input.GetMouseButton", 0x2EC92B0},
         {"MouseLook.LookRotation", 0x1BA5220}, {"PSVRHelper.GetAnyJoystickMaxAxis", 0x1982360}, {"HmdSetupDialog.FireCompleted", 0x2F14160}, {"PSVRHelper.GetMenuButton", 0x1982470}, {"PSVRHelper.GetMenuButtonDown", 0x1982550}};
     for (int i = 0; i < 11; i++) { if (read_prx(prx, t[i].addr, b, sizeof b)) { printf("read fail\n"); return 2; } fails += check(t[i].name, b, sizeof b); }
+    fails += check_chain();
+    fails += check_race(200);
     return fails ? 1 : 0;
 }

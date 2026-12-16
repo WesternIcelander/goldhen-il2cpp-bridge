@@ -9,6 +9,6 @@ here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
 prx="${1:-/work/GameDump/CUSA12878-patch0/Media/Modules/Il2cppUserAssemblies.prx}"
 mkdir -p "$root/build"
-clang -O1 -g -Wall -I"$here" -I"$root" -I"$GOLDHEN_SDK/include" -include "$here/log.h" \
+clang -O1 -g -Wall -pthread -I"$here" -I"$root" -I"$GOLDHEN_SDK/include" -include "$here/log.h" \
     "$here/hook_test.c" "$root/bridge/hook.c" "$GOLDHEN_SDK/source/HDE64.c" -o "$root/build/hook_test"
 "$root/build/hook_test" "$prx"

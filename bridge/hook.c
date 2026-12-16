@@ -164,6 +164,45 @@ static size_t relocate_prologue(const char *name, uintptr_t src, uint8_t *dst, s
     return off;
 }
 
+// Several plugins in one game process each carry their own copy of this file and may hook the same
+// function (every plugin hooks il2cpp_init), possibly at the same moment from different threads.
+//  - A target that already starts with our `jmp [rip+0]; .quad dest` is chained: the new trampoline
+//    jumps to the old `dest`, and only the 8-byte `dest` is swapped (compare-and-swap).
+//  - A fresh target is claimed by compare-and-swapping its first 8 bytes to start with `jmp $`
+//    (EB FE). Whoever wins writes the rest of the patch, then replaces the EB FE last. A thread that
+//    runs the function meanwhile spins for a moment. A loser waits for EB FE to go, then chains.
+// Both rely on x86 locked/aligned-within-a-cache-line 8-byte accesses being atomic.
+
+static const uint8_t k_abs_jmp_head[6] = {0xFF, 0x25, 0x00, 0x00, 0x00, 0x00};
+
+static bool same_cache_line(uintptr_t a, size_t n) { return (a & ~63ULL) == ((a + n - 1) & ~63ULL); }
+
+static bool is_abs_jmp(uintptr_t target)
+{
+    return memcmp((const void *)target, k_abs_jmp_head, sizeof(k_abs_jmp_head)) == 0;
+}
+
+static bool chain_hook(const char *name, uintptr_t target, void *replacement, void **original, uint8_t *tramp)
+{
+    volatile uint64_t *dest_slot = (volatile uint64_t *)(target + 6);
+    if (!same_cache_line(target + 6, 8)) {
+        LOG("hook %s: already hooked, and its jump address isn't atomically swappable", name);
+        return false;
+    }
+    for (;;) {
+        uint64_t old = *dest_slot;
+        write_abs_jmp(tramp, (uintptr_t)old);
+        if (original)
+            *original = tramp;
+        __sync_synchronize();
+        if (__sync_bool_compare_and_swap(dest_slot, old, (uint64_t)(uintptr_t)replacement)) {
+            LOG("hook %s: %p -> %p (chained in front of an existing hook to %p, trampoline %p)", name,
+                (void *)target, replacement, (void *)(uintptr_t)old, (void *)tramp);
+            return true;
+        }
+    }
+}
+
 bool hook_install(const char *name, uintptr_t target, void *replacement, void **original)
 {
     if (!target || !replacement) {
@@ -175,29 +214,62 @@ bool hook_install(const char *name, uintptr_t target, void *replacement, void **
         LOG("hook %s: no trampoline memory near %p", name, (void *)target);
         return false;
     }
-    size_t tramp_len = 0;
-    size_t copied = relocate_prologue(name, target, tramp, &tramp_len);
-    if (!copied)
-        return false;
-    if (tramp_len + ABS_JMP_SIZE > SLOT_SIZE) {
-        LOG("hook %s: trampoline too long (%zu bytes)", name, tramp_len);
-        return false;
-    }
-    write_abs_jmp(tramp + tramp_len, target + copied);
-
     if (sceKernelMprotect((void *)(target & ~0x3FFFULL), 0x8000, PROT_RWX) != 0) {
         LOG("hook %s: mprotect failed", name);
         return false;
     }
-    if (original)
-        *original = tramp;
-    // Pad the rest of the overwritten instructions with int3 so a stray jump traps loudly.
-    uint8_t patch[MAX_PROLOGUE];
-    write_abs_jmp(patch, (uintptr_t)replacement);
-    memset(patch + ABS_JMP_SIZE, 0xCC, copied - ABS_JMP_SIZE);
-    memcpy((void *)target, patch, copied);
+    volatile uint64_t *head = (volatile uint64_t *)target;
+    bool can_claim = same_cache_line(target, 8);
 
-    LOG("hook %s: %p -> %p (prologue %zu bytes, trampoline %p)", name, (void *)target, replacement, copied,
-        (void *)tramp);
-    return true;
+    for (int spins = 0;; spins++) {
+        uint64_t snap = *head;
+        if (((const uint8_t *)&snap)[0] == 0xEB && ((const uint8_t *)&snap)[1] == 0xFE) {
+            // Another plugin is patching this function right now.
+            if (spins > 200000) {
+                LOG("hook %s: gave up waiting for another hook to finish", name);
+                return false;
+            }
+            sceKernelUsleep(10);
+            continue;
+        }
+        if (is_abs_jmp(target))
+            return chain_hook(name, target, replacement, original, tramp);
+
+        size_t tramp_len = 0;
+        size_t copied = relocate_prologue(name, target, tramp, &tramp_len);
+        if (!copied)
+            return false;
+        if (tramp_len + ABS_JMP_SIZE > SLOT_SIZE) {
+            LOG("hook %s: trampoline too long (%zu bytes)", name, tramp_len);
+            return false;
+        }
+        write_abs_jmp(tramp + tramp_len, target + copied);
+
+        // Pad the rest of the overwritten instructions with int3 so a stray jump traps loudly.
+        uint8_t patch[MAX_PROLOGUE];
+        write_abs_jmp(patch, (uintptr_t)replacement);
+        memset(patch + ABS_JMP_SIZE, 0xCC, copied - ABS_JMP_SIZE);
+
+        if (original)
+            *original = tramp; // before the patch goes live
+        __sync_synchronize();
+        if (can_claim) {
+            uint64_t claim = snap;
+            ((uint8_t *)&claim)[0] = 0xEB;
+            ((uint8_t *)&claim)[1] = 0xFE;
+            if (!__sync_bool_compare_and_swap(head, snap, claim))
+                continue; // someone else got there first: look again
+            // Bytes 2.. first, then the 2-byte head that turns the spin into the jump.
+            memcpy((void *)(target + 2), patch + 2, copied - 2);
+            __sync_synchronize();
+            uint64_t final = *head;
+            memcpy(&final, patch, 2);
+            *head = final;
+        } else {
+            memcpy((void *)target, patch, copied);
+        }
+        LOG("hook %s: %p -> %p (prologue %zu bytes, trampoline %p)", name, (void *)target, replacement, copied,
+            (void *)tramp);
+        return true;
+    }
 }
