@@ -31,7 +31,8 @@ and build a plugin against it with `docker/build.sh SHARED=../Shared` (`build.sh
 `PS4` folder, so the sibling path resolves in the container). Then commit here, and in each plugin
 move the submodule to the new commit:
 
-    git -C external/goldhen-il2cpp-bridge pull && git add external/goldhen-il2cpp-bridge
+    git submodule update --remote external/goldhen-il2cpp-bridge
+    git add external/goldhen-il2cpp-bridge   # then commit, with a test on the console
 
 ## Rules
 
