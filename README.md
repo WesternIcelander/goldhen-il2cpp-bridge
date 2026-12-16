@@ -28,8 +28,8 @@ the commit it was tested with. Clone with `git clone --recursive`, or run
 
 On the development PC this repo is also checked out at `PS4/Shared`, next to the plugins. Work there
 and build a plugin against it with `docker/build.sh SHARED=../Shared` (`build.sh` mounts the whole
-`PS4` folder, so the sibling path resolves in the container). Then commit here, and in each plugin
-move the submodule to the new commit:
+`PS4` folder, so the sibling path resolves in the container). Then commit and push here, and in
+each plugin move the submodule to the new commit (it fetches from GitHub):
 
     git submodule update --remote external/goldhen-il2cpp-bridge
     git add external/goldhen-il2cpp-bridge   # then commit, with a test on the console
