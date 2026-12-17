@@ -260,6 +260,30 @@ Il2CppObject *bridge_type_object(Il2CppClass *klass)
     return klass ? il2cpp.type_get_object(il2cpp.class_get_type(klass)) : NULL;
 }
 
+// System.Delegate fields (Unity 2022.3 IL2CPP; the same in every game built with it).
+#define DELEGATE_METHOD_PTR  0x10
+#define DELEGATE_INVOKE_IMPL 0x18
+#define DELEGATE_METHOD      0x28
+#define DELEGATE_METHOD_CODE 0x40
+
+Il2CppObject *bridge_new_delegate(Il2CppClass *delegate_class, void *fn, void *context)
+{
+    const MethodInfo *invoke = delegate_class ? il2cpp.class_get_method_from_name(delegate_class, "Invoke", -1) : NULL;
+    if (!invoke) {
+        LOG("bridge_new_delegate: %s has no Invoke", delegate_class ? il2cpp.class_get_name(delegate_class) : "(null)");
+        return NULL;
+    }
+    Il2CppObject *d = il2cpp.object_new(delegate_class);
+    if (!d)
+        return NULL;
+    uint8_t *p = (uint8_t *)d;
+    *(void **)(p + DELEGATE_METHOD_PTR) = fn;
+    *(void **)(p + DELEGATE_INVOKE_IMPL) = fn;
+    *(const MethodInfo **)(p + DELEGATE_METHOD) = invoke;
+    *(void **)(p + DELEGATE_METHOD_CODE) = context;
+    return d;
+}
+
 uintptr_t bridge_method_addr(const char *assembly, const char *ns, const char *klass,
                              const char *method, int argc)
 {

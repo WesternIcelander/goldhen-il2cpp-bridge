@@ -98,6 +98,13 @@ const MethodInfo *bridge_find_method_rva(const char *assembly, const char *ns, c
 // System.Type object for a class (for Unity's FindObjectsOfType(Type) and friends).
 Il2CppObject *bridge_type_object(Il2CppClass *klass);
 
+// A delegate of class `delegate_class` (e.g. UnityEngine.Events.UnityAction) that calls a C function. Invoking it
+// calls fn(context, args..., method): IL2CPP compiles Delegate.Invoke to invoke_impl(method_code, args..., method).
+// The delegate holds `context` as a plain pointer, not as a managed reference. NULL if the class has no Invoke.
+// The object is unrooted: store it where the GC sees it (a managed field, e.g. through AddListener) before the next
+// allocation, or root it with a GC handle.
+Il2CppObject *bridge_new_delegate(Il2CppClass *delegate_class, void *fn, void *context);
+
 static inline Il2CppClass *bridge_object_class(void *obj) { return obj ? *(Il2CppClass **)obj : NULL; }
 
 uintptr_t bridge_method_addr(const char *assembly, const char *ns, const char *klass,
