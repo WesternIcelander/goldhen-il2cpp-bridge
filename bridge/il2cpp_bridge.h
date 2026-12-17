@@ -16,6 +16,8 @@ typedef struct Il2CppObject Il2CppObject;
 typedef struct Il2CppString Il2CppString;
 typedef struct Il2CppArray Il2CppArray;
 typedef struct Il2CppType Il2CppType;
+typedef struct FieldInfo FieldInfo;
+typedef struct Il2CppException Il2CppException;
 
 // MethodInfo layout (metadata v29-v31): the native code pointer is the first field.
 typedef struct MethodInfo {
@@ -47,6 +49,14 @@ typedef struct Il2CppApi {
     uint32_t (*gchandle_new)(Il2CppObject *, bool pinned);
     Il2CppObject *(*gchandle_get_target)(uint32_t);
     void (*gchandle_free)(uint32_t);
+    Il2CppObject *(*object_new)(Il2CppClass *);
+    // Calls a managed method and catches managed exceptions (*exc set, result NULL). Value-type
+    // arguments are passed as pointers to the value; a value-type result comes back boxed.
+    Il2CppObject *(*runtime_invoke)(const MethodInfo *, void *obj, void **params, Il2CppException **exc);
+    void (*format_exception)(const Il2CppException *, char *message, int size);
+    FieldInfo *(*class_get_field_from_name)(Il2CppClass *, const char *);
+    void (*field_static_get_value)(FieldInfo *, void *value);
+    void *(*object_unbox)(Il2CppObject *);
 } Il2CppApi;
 
 typedef struct Il2CppModule {
@@ -94,5 +104,15 @@ static inline uintptr_t bridge_rva(uintptr_t addr) { return addr ? addr - il2cpp
 // Array/string helpers (64-bit IL2CPP layout: object header 16 bytes, array data at +32).
 static inline void **bridge_array_data(Il2CppArray *a) { return (void **)((uint8_t *)a + 32); }
 void bridge_array_set_ref(Il2CppArray *a, uintptr_t index, void *value);
+// Copies an Il2CppString into `out` as UTF-8 (truncated on a character boundary). Returns out.
+char *bridge_string_utf8(Il2CppString *s, char *out, size_t cap);
+
+// Calls `m` through il2cpp_runtime_invoke, so a managed exception comes back as text instead of
+// taking the game down. On success returns the result (boxed for value types, NULL for void) and
+// sets err to ""; on an exception returns NULL and writes the formatted exception to err.
+Il2CppObject *bridge_invoke(const MethodInfo *m, void *obj, void **params, char *err, size_t errcap);
+// Reads static field `name` of `klass` into *out (pointer-sized or smaller fields). False if missing.
+bool bridge_static_field(Il2CppClass *klass, const char *name, void *out);
+
 // Copies an Il2CppString into `out` as ASCII ('?' for non-ASCII). Returns out.
 char *bridge_string_ascii(Il2CppString *s, char *out, size_t cap);

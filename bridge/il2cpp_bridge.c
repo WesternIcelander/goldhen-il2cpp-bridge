@@ -95,6 +95,12 @@ int bridge_resolve_api(void)
     RESOLVE(gchandle_new, "il2cpp_gchandle_new");
     RESOLVE(gchandle_get_target, "il2cpp_gchandle_get_target");
     RESOLVE(gchandle_free, "il2cpp_gchandle_free");
+    RESOLVE(object_new, "il2cpp_object_new");
+    RESOLVE(runtime_invoke, "il2cpp_runtime_invoke");
+    RESOLVE(format_exception, "il2cpp_format_exception");
+    RESOLVE(class_get_field_from_name, "il2cpp_class_get_field_from_name");
+    RESOLVE(field_static_get_value, "il2cpp_field_static_get_value");
+    RESOLVE(object_unbox, "il2cpp_object_unbox");
     if (sceKernelDlsym(il2cpp_module.handle, "il2cpp_gc_wbarrier_set_field", (void **)&il2cpp.gc_wbarrier_set_field) != 0)
         il2cpp.gc_wbarrier_set_field = NULL;
     LOG("il2cpp API resolved, %d failed (il2cpp_domain_get=%p)", failed, (void *)il2cpp.domain_get);
@@ -280,4 +286,67 @@ char *bridge_string_ascii(Il2CppString *s, char *out, size_t cap)
     }
     out[n] = 0;
     return out;
+}
+
+char *bridge_string_utf8(Il2CppString *s, char *out, size_t cap)
+{
+    if (!cap)
+        return out;
+    size_t n = 0;
+    if (s) {
+        const uint16_t *c = il2cpp.string_chars(s);
+        int32_t len = il2cpp.string_length(s);
+        for (int32_t i = 0; i < len; i++) {
+            uint32_t cp = c[i];
+            if (cp >= 0xD800 && cp <= 0xDBFF && i + 1 < len && c[i + 1] >= 0xDC00 && c[i + 1] <= 0xDFFF) {
+                cp = 0x10000 + ((cp - 0xD800) << 10) + (c[i + 1] - 0xDC00);
+                i++;
+            }
+            uint8_t b[4];
+            size_t k;
+            if (cp < 0x80) { b[0] = (uint8_t)cp; k = 1; }
+            else if (cp < 0x800) { b[0] = 0xC0 | (cp >> 6); b[1] = 0x80 | (cp & 0x3F); k = 2; }
+            else if (cp < 0x10000) { b[0] = 0xE0 | (cp >> 12); b[1] = 0x80 | ((cp >> 6) & 0x3F); b[2] = 0x80 | (cp & 0x3F); k = 3; }
+            else { b[0] = 0xF0 | (cp >> 18); b[1] = 0x80 | ((cp >> 12) & 0x3F); b[2] = 0x80 | ((cp >> 6) & 0x3F); b[3] = 0x80 | (cp & 0x3F); k = 4; }
+            if (n + k + 1 > cap)
+                break;
+            memcpy(out + n, b, k);
+            n += k;
+        }
+    }
+    out[n] = 0;
+    return out;
+}
+
+Il2CppObject *bridge_invoke(const MethodInfo *m, void *obj, void **params, char *err, size_t errcap)
+{
+    if (errcap)
+        err[0] = 0;
+    if (!m) {
+        if (errcap)
+            strncpy(err, "no method", errcap - 1), err[errcap - 1] = 0;
+        return NULL;
+    }
+    Il2CppException *exc = NULL;
+    Il2CppObject *r = il2cpp.runtime_invoke(m, obj, params, &exc);
+    if (exc) {
+        if (errcap) {
+            il2cpp.format_exception(exc, err, (int)errcap);
+            if (!err[0])
+                strncpy(err, "exception", errcap - 1), err[errcap - 1] = 0;
+        }
+        return NULL;
+    }
+    return r;
+}
+
+bool bridge_static_field(Il2CppClass *klass, const char *name, void *out)
+{
+    FieldInfo *f = klass ? il2cpp.class_get_field_from_name(klass, name) : NULL;
+    if (!f) {
+        LOG("static field not found: %s", name);
+        return false;
+    }
+    il2cpp.field_static_get_value(f, out);
+    return true;
 }
