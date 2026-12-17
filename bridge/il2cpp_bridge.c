@@ -101,6 +101,9 @@ int bridge_resolve_api(void)
     RESOLVE(class_get_field_from_name, "il2cpp_class_get_field_from_name");
     RESOLVE(field_static_get_value, "il2cpp_field_static_get_value");
     RESOLVE(object_unbox, "il2cpp_object_unbox");
+    RESOLVE(field_get_type, "il2cpp_field_get_type");
+    RESOLVE(class_from_type, "il2cpp_class_from_type");
+    RESOLVE(runtime_class_init, "il2cpp_runtime_class_init");
     if (sceKernelDlsym(il2cpp_module.handle, "il2cpp_gc_wbarrier_set_field", (void **)&il2cpp.gc_wbarrier_set_field) != 0)
         il2cpp.gc_wbarrier_set_field = NULL;
     LOG("il2cpp API resolved, %d failed (il2cpp_domain_get=%p)", failed, (void *)il2cpp.domain_get);
@@ -347,6 +350,7 @@ bool bridge_static_field(Il2CppClass *klass, const char *name, void *out)
         LOG("static field not found: %s", name);
         return false;
     }
+    il2cpp.runtime_class_init(klass); // as a managed static field access does
     il2cpp.field_static_get_value(f, out);
     return true;
 }

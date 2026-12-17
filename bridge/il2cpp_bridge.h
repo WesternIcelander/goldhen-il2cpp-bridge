@@ -57,6 +57,9 @@ typedef struct Il2CppApi {
     FieldInfo *(*class_get_field_from_name)(Il2CppClass *, const char *);
     void (*field_static_get_value)(FieldInfo *, void *value);
     void *(*object_unbox)(Il2CppObject *);
+    const Il2CppType *(*field_get_type)(FieldInfo *);
+    Il2CppClass *(*class_from_type)(const Il2CppType *);
+    void (*runtime_class_init)(Il2CppClass *); // runs the static constructor if it hasn't run
 } Il2CppApi;
 
 typedef struct Il2CppModule {
@@ -111,7 +114,8 @@ char *bridge_string_utf8(Il2CppString *s, char *out, size_t cap);
 // taking the game down. On success returns the result (boxed for value types, NULL for void) and
 // sets err to ""; on an exception returns NULL and writes the formatted exception to err.
 Il2CppObject *bridge_invoke(const MethodInfo *m, void *obj, void **params, char *err, size_t errcap);
-// Reads static field `name` of `klass` into *out (pointer-sized or smaller fields). False if missing.
+// Reads static field `name` of `klass` into *out (pointer-sized or smaller fields), running the class's static
+// constructor first if needed. Call on a thread attached to IL2CPP. False if missing.
 bool bridge_static_field(Il2CppClass *klass, const char *name, void *out);
 
 // Copies an Il2CppString into `out` as ASCII ('?' for non-ASCII). Returns out.
